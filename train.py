@@ -191,6 +191,12 @@ def parse_args():
         help="Overwrite latest.pt every N optimizer steps (0 disables periodic recovery checkpoints)",
     )
     p.add_argument("--log-interval", type=int, default=10)
+    p.add_argument(
+        "--residual-init-scale",
+        type=float,
+        default=None,
+        help="Scale the depth-scaled Gaussian residual-output initialization; 0 selects zero init",
+    )
 
     p.add_argument("--attn", choices=["auto", "flash", "sdpa"], default="auto")
     p.add_argument(
@@ -221,7 +227,13 @@ def parse_args():
 
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", type=Path, default=None)
-    return p.parse_args()
+    args = p.parse_args()
+    if args.residual_init_scale is not None:
+        if not math.isfinite(args.residual_init_scale) or args.residual_init_scale < 0:
+            p.error("--residual-init-scale must be finite and nonnegative")
+        if args.resume is not None:
+            p.error("--residual-init-scale applies only to fresh runs, not resume")
+    return args
 
 
 def choose_device(spec: str) -> torch.device:
@@ -513,7 +525,13 @@ def main():
         if cfg.vocab_size != vocab_size or cfg.max_seq_len != args.seq_len:
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
     else:
-        cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len)
+        cfg = MiniPLEConfig(
+            vocab_size=vocab_size,
+            max_seq_len=args.seq_len,
+            residual_init_scale=(
+                0.0 if args.residual_init_scale is None else args.residual_init_scale
+            ),
+        )
     cfg.attn_backend = args.attn
     cfg.loss_backend = args.loss_backend
     cfg.gradient_checkpointing = args.grad_checkpointing
@@ -526,6 +544,7 @@ def main():
     )
     print(f"position encoding: local=RoPE; global={'NoPE' if cfg.global_nope else 'RoPE'}")
     print(f"attention layout: {cfg.attention_pattern}")
+    print(f"residual projection init scale: {cfg.residual_init_scale:g}")
     print(f"attention windows: local={cfg.local_window}; global/context={cfg.max_seq_len}")
     print(f"learned attention sinks: {cfg.n_layers * cfg.n_heads} (one logit per head)")
 

@@ -64,6 +64,7 @@ class MiniPLEConfig:
     ce_chunk_size: int = 2048
 
     gradient_checkpointing: bool = False
+    residual_init_scale: float = 0.0
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> "MiniPLEConfig":
@@ -319,7 +320,7 @@ class MiniPLE(nn.Module):
         )
 
         self.apply(self._init_weights)
-        self._zero_init_residual_projections()
+        self._init_residual_projections()
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:
@@ -328,11 +329,22 @@ class MiniPLE(nn.Module):
         elif isinstance(module, nn.Embedding):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
-    def _zero_init_residual_projections(self) -> None:
-        # Residual branches start as identity paths, as in the speedrun-inspired recipe.
+    def _init_residual_projections(self) -> None:
+        scale = self.cfg.residual_init_scale
+        if not math.isfinite(scale) or scale < 0:
+            raise ValueError("residual_init_scale must be a finite nonnegative number")
+        # Scale zero preserves the original identity residual branches.
+        if scale == 0:
+            for block in self.blocks:
+                nn.init.zeros_(block.attn.out_proj.weight)
+                nn.init.zeros_(block.mlp.fc2.weight)
+            return
+
+        # Positive scales use the depth-scaled Gaussian initialization.
+        std = scale * 0.02 / math.sqrt(2 * self.cfg.n_layers)
         for block in self.blocks:
-            nn.init.zeros_(block.attn.out_proj.weight)
-            nn.init.zeros_(block.mlp.fc2.weight)
+            nn.init.normal_(block.attn.out_proj.weight, mean=0.0, std=std)
+            nn.init.normal_(block.mlp.fc2.weight, mean=0.0, std=std)
 
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
